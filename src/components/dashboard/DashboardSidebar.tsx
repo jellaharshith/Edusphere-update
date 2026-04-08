@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Settings,
   ChevronRight,
+  Bot,
 } from "lucide-react";
 
 interface SidebarLinkProps {
@@ -63,6 +64,9 @@ export function DashboardSidebar() {
           </SidebarLink>
           <SidebarLink to="/messages" icon={<MessageSquare className="h-5 w-5" />}>
             Messages
+          </SidebarLink>
+          <SidebarLink to="/ai-assistant" icon={<Bot className="h-5 w-5" />}>
+            AI Assistant
           </SidebarLink>
         </div>
 

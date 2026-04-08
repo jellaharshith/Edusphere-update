@@ -1,5 +1,6 @@
-
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { DashboardSidebar } from "@/components/dashboard/DashboardSidebar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,67 +8,63 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Progress } from "@/components/ui/progress";
-import { FileText, Calendar, Eye, Download } from "lucide-react";
+import { FileText, Calendar, Eye, Download, ClipboardList } from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/hooks/useAuth";
+import type { Tables } from "@/integrations/supabase/types";
 
-interface Application {
-  id: number;
-  position: string;
-  university: string;
-  type: "Research" | "Internship";
-  status: "pending" | "interview" | "accepted" | "rejected" | "withdrawn";
-  dateApplied: string;
-  deadline: string;
-  nextStep?: string;
-  documents: string[];
-  progress: number;
+type AppRow = Tables<"applications">;
+
+function formatDate(iso: string) {
+  try {
+    return new Date(iso).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return iso;
+  }
 }
 
-const mockApplications: Application[] = [
-  {
-    id: 1,
-    position: "AI Research Assistant",
-    university: "Stanford University",
-    type: "Research",
-    status: "interview",
-    dateApplied: "April 10, 2025",
-    deadline: "May 30, 2025",
-    nextStep: "Video interview scheduled for May 5, 2025 at 2:00 PM",
-    documents: ["CV", "Cover Letter", "Transcripts"],
-    progress: 75
-  },
-  {
-    id: 2,
-    position: "Data Science Internship",
-    university: "UC Berkeley",
-    type: "Internship",
-    status: "pending",
-    dateApplied: "March 25, 2025",
-    deadline: "June 1, 2025",
-    documents: ["CV", "Cover Letter"],
-    progress: 60
-  },
-  {
-    id: 3,
-    position: "Quantum Computing Research",
-    university: "NUS",
-    type: "Research",
-    status: "accepted",
-    dateApplied: "April 2, 2025",
-    deadline: "May 15, 2025",
-    nextStep: "Submit acceptance documents by May 20, 2025",
-    documents: ["CV", "Cover Letter", "Research Proposal"],
-    progress: 100
-  }
-];
-
 const Applications = () => {
-  const [applications, setApplications] = useState<Application[]>(mockApplications);
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  const { data: applications = [], isLoading } = useQuery({
+    queryKey: ["applications", user?.id],
+    enabled: !!user?.id,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("applications")
+        .select("*")
+        .eq("user_id", user!.id)
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as AppRow[];
+    },
+  });
+
   const [activeTab, setActiveTab] = useState("all");
 
-  const getStatusBadge = (status: string) => {
+  const withdrawMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await supabase.from("applications").update({ status: "withdrawn" }).eq("id", id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["applications", user?.id] });
+    },
+  });
+
+  const getStatusBadge = (status: AppRow["status"]) => {
     switch (status) {
       case "pending":
-        return <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">Under Review</Badge>;
+        return (
+          <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">
+            Under Review
+          </Badge>
+        );
       case "interview":
         return <Badge className="bg-blue-500">Interview</Badge>;
       case "accepted":
@@ -75,24 +72,20 @@ const Applications = () => {
       case "rejected":
         return <Badge variant="destructive">Not Selected</Badge>;
       case "withdrawn":
-        return <Badge variant="outline" className="bg-gray-50 text-gray-600">Withdrawn</Badge>;
+        return (
+          <Badge variant="outline" className="bg-gray-50 text-gray-600">
+            Withdrawn
+          </Badge>
+        );
       default:
         return null;
     }
   };
 
-  const filteredApplications = applications.filter(app => {
+  const filteredApplications = applications.filter((app) => {
     if (activeTab === "all") return true;
     return app.status === activeTab;
   });
-
-  const handleWithdraw = (id: number) => {
-    setApplications(prev => 
-      prev.map(app => 
-        app.id === id ? { ...app, status: "withdrawn" as const } : app
-      )
-    );
-  };
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -106,23 +99,28 @@ const Applications = () => {
               <p className="text-gray-600">Track and manage your application status</p>
             </div>
 
-            {/* Summary Cards */}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
               <Card>
                 <CardContent className="p-4">
-                  <div className="text-2xl font-bold text-blue-600">{applications.filter(a => a.status === "pending").length}</div>
+                  <div className="text-2xl font-bold text-blue-600">
+                    {applications.filter((a) => a.status === "pending").length}
+                  </div>
                   <div className="text-sm text-gray-600">Under Review</div>
                 </CardContent>
               </Card>
               <Card>
                 <CardContent className="p-4">
-                  <div className="text-2xl font-bold text-purple-600">{applications.filter(a => a.status === "interview").length}</div>
+                  <div className="text-2xl font-bold text-purple-600">
+                    {applications.filter((a) => a.status === "interview").length}
+                  </div>
                   <div className="text-sm text-gray-600">Interviews</div>
                 </CardContent>
               </Card>
               <Card>
                 <CardContent className="p-4">
-                  <div className="text-2xl font-bold text-green-600">{applications.filter(a => a.status === "accepted").length}</div>
+                  <div className="text-2xl font-bold text-green-600">
+                    {applications.filter((a) => a.status === "accepted").length}
+                  </div>
                   <div className="text-sm text-gray-600">Accepted</div>
                 </CardContent>
               </Card>
@@ -134,6 +132,22 @@ const Applications = () => {
               </Card>
             </div>
 
+            {isLoading && <p className="text-gray-600">Loading applications…</p>}
+
+            {!isLoading && applications.length === 0 ? (
+              <Card>
+                <CardContent className="py-16 text-center">
+                  <ClipboardList className="h-12 w-12 text-gray-300 mx-auto mb-4" />
+                  <h3 className="text-lg font-semibold mb-2">No applications yet</h3>
+                  <p className="text-gray-500 mb-6 max-w-md mx-auto">
+                    You haven&apos;t applied to any opportunities. Browse available research positions and internships to get started.
+                  </p>
+                  <Button asChild>
+                    <Link to="/opportunities">Browse Opportunities</Link>
+                  </Button>
+                </CardContent>
+              </Card>
+            ) : (
             <Tabs value={activeTab} onValueChange={setActiveTab}>
               <TabsList className="mb-6">
                 <TabsTrigger value="all">All</TabsTrigger>
@@ -145,6 +159,13 @@ const Applications = () => {
 
               <TabsContent value={activeTab}>
                 <div className="space-y-4">
+                  {filteredApplications.length === 0 && (
+                    <Card>
+                      <CardContent className="py-8 text-center">
+                        <p className="text-gray-500">No applications in this category.</p>
+                      </CardContent>
+                    </Card>
+                  )}
                   {filteredApplications.map((app) => (
                     <Card key={app.id}>
                       <CardHeader>
@@ -154,7 +175,7 @@ const Applications = () => {
                             <CardDescription>{app.university}</CardDescription>
                           </div>
                           <div className="flex items-center gap-2">
-                            <Badge variant="outline">{app.type}</Badge>
+                            <Badge variant="outline">{app.app_type}</Badge>
                             {getStatusBadge(app.status)}
                           </div>
                         </div>
@@ -165,18 +186,20 @@ const Applications = () => {
                             <div className="flex items-center gap-4 text-sm text-gray-600 mb-4">
                               <div className="flex items-center gap-1">
                                 <Calendar className="h-4 w-4" />
-                                Applied: {app.dateApplied}
+                                Applied: {formatDate(app.date_applied)}
                               </div>
-                              <div className="flex items-center gap-1">
-                                <Calendar className="h-4 w-4" />
-                                Deadline: {app.deadline}
-                              </div>
+                              {app.deadline && (
+                                <div className="flex items-center gap-1">
+                                  <Calendar className="h-4 w-4" />
+                                  Deadline: {app.deadline}
+                                </div>
+                              )}
                             </div>
 
-                            {app.nextStep && (
+                            {app.next_step && (
                               <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 mb-4">
                                 <h4 className="font-medium text-blue-900 mb-1">Next Step</h4>
-                                <p className="text-sm text-blue-800">{app.nextStep}</p>
+                                <p className="text-sm text-blue-800">{app.next_step}</p>
                               </div>
                             )}
 
@@ -213,10 +236,10 @@ const Applications = () => {
                                 View Details
                               </Button>
                               {app.status === "pending" && (
-                                <Button 
-                                  variant="outline" 
+                                <Button
+                                  variant="outline"
                                   size="sm"
-                                  onClick={() => handleWithdraw(app.id)}
+                                  onClick={() => withdrawMutation.mutate(app.id)}
                                   className="text-red-600 hover:text-red-700"
                                 >
                                   Withdraw
@@ -231,6 +254,7 @@ const Applications = () => {
                 </div>
               </TabsContent>
             </Tabs>
+            )}
           </div>
         </main>
       </div>

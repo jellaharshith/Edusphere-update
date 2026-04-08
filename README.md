@@ -60,6 +60,17 @@ This project is built with:
 - shadcn-ui
 - Tailwind CSS
 
+## Environment setup
+
+Create a `.env` file in the project root (you can copy from `.env.example`) and set:
+
+```sh
+VITE_SUPABASE_URL=https://<your-project-ref>.supabase.co
+VITE_SUPABASE_ANON_KEY=<your-anon-key>
+```
+
+Then restart the dev server.
+
 ## How can I deploy this project?
 
 Simply open [Lovable](https://lovable.dev/projects/631e9cf5-d7e4-42ec-bf4f-5e3c0b15f126) and click on Share -> Publish.

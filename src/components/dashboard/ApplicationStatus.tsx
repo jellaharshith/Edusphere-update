@@ -1,53 +1,50 @@
-
+import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/hooks/useAuth";
+import type { Tables } from "@/integrations/supabase/types";
 
-interface Application {
-  id: number;
-  position: string;
-  university: string;
-  dateApplied: string;
-  status: "pending" | "interview" | "accepted" | "rejected";
-  nextStep?: string;
-}
-
-const applications: Application[] = [
-  {
-    id: 1,
-    position: "Research Assistant - Climate Science",
-    university: "ETH Zurich",
-    dateApplied: "April 10, 2025",
-    status: "interview",
-    nextStep: "Interview scheduled for May 5, 2025",
-  },
-  {
-    id: 2,
-    position: "Summer Internship - Data Science",
-    university: "University of California, Berkeley",
-    dateApplied: "March 25, 2025",
-    status: "pending",
-  },
-  {
-    id: 3,
-    position: "Research Program - Quantum Computing",
-    university: "National University of Singapore",
-    dateApplied: "April 2, 2025",
-    status: "accepted",
-    nextStep: "Acceptance documents due by May 15, 2025",
-  },
-];
+type AppRow = Tables<"applications">;
 
 export function ApplicationStatus() {
-  const getStatusBadge = (status: string) => {
+  const { user } = useAuth();
+
+  const { data: applications = [] } = useQuery({
+    queryKey: ["applications", user?.id, "dashboard"],
+    enabled: !!user?.id,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("applications")
+        .select("*")
+        .eq("user_id", user!.id)
+        .order("created_at", { ascending: false })
+        .limit(5);
+      if (error) throw error;
+      return (data ?? []) as AppRow[];
+    },
+  });
+
+  const getStatusBadge = (status: AppRow["status"]) => {
     switch (status) {
       case "pending":
-        return <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">Under Review</Badge>;
+        return (
+          <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">
+            Under Review
+          </Badge>
+        );
       case "interview":
         return <Badge className="bg-blue-500">Interview</Badge>;
       case "accepted":
         return <Badge className="bg-green-500">Accepted</Badge>;
       case "rejected":
         return <Badge variant="destructive">Not Selected</Badge>;
+      case "withdrawn":
+        return (
+          <Badge variant="outline" className="bg-gray-50 text-gray-600">
+            Withdrawn
+          </Badge>
+        );
       default:
         return null;
     }
@@ -64,6 +61,9 @@ export function ApplicationStatus() {
       </CardHeader>
       <CardContent>
         <div className="space-y-5">
+          {applications.length === 0 && (
+            <p className="text-sm text-slate-500">No applications yet. Browse opportunities to apply.</p>
+          )}
           {applications.map((app) => (
             <div key={app.id} className="border-b pb-4 last:border-0 last:pb-0">
               <div className="flex justify-between items-start mb-1">
@@ -72,12 +72,10 @@ export function ApplicationStatus() {
               </div>
               <p className="text-sm text-slate-600">{app.university}</p>
               <div className="flex justify-between items-center mt-2 text-xs">
-                <span className="text-slate-500">Applied: {app.dateApplied}</span>
+                <span className="text-slate-500">Applied: {app.date_applied}</span>
               </div>
-              {app.nextStep && (
-                <p className="text-sm text-edu-primary mt-2">
-                  Next step: {app.nextStep}
-                </p>
+              {app.next_step && (
+                <p className="text-sm text-edu-primary mt-2">Next step: {app.next_step}</p>
               )}
             </div>
           ))}

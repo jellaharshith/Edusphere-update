@@ -1,13 +1,22 @@
-
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
 
 interface InternshipFiltersProps {
+  fields: string[];
   onFieldChange: (field: string) => void;
   onPaidChange: (paid: string) => void;
+  locationQuery: string;
+  onLocationChange: (loc: string) => void;
 }
 
-export function InternshipFilters({ onFieldChange, onPaidChange }: InternshipFiltersProps) {
+export function InternshipFilters({
+  fields,
+  onFieldChange,
+  onPaidChange,
+  locationQuery,
+  onLocationChange,
+}: InternshipFiltersProps) {
   return (
     <Card>
       <CardHeader>
@@ -18,23 +27,31 @@ export function InternshipFilters({ onFieldChange, onPaidChange }: InternshipFil
           <label className="text-sm font-medium">Field</label>
           <Select onValueChange={onFieldChange}>
             <SelectTrigger>
-              <SelectValue placeholder="Select field" />
+              <SelectValue placeholder="All Fields" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Fields</SelectItem>
-              <SelectItem value="Computer Science">Computer Science</SelectItem>
-              <SelectItem value="Data Science">Data Science</SelectItem>
-              <SelectItem value="Design">Design</SelectItem>
-              <SelectItem value="Business">Business</SelectItem>
+              {fields.map((f) => (
+                <SelectItem key={f} value={f}>{f}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
+        </div>
+
+        <div className="space-y-2">
+          <label className="text-sm font-medium">Location</label>
+          <Input
+            placeholder="Filter by city or state..."
+            value={locationQuery}
+            onChange={(e) => onLocationChange(e.target.value)}
+          />
         </div>
 
         <div className="space-y-2">
           <label className="text-sm font-medium">Compensation</label>
           <Select onValueChange={onPaidChange}>
             <SelectTrigger>
-              <SelectValue placeholder="Select payment type" />
+              <SelectValue placeholder="All Internships" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Internships</SelectItem>

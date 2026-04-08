@@ -1,5 +1,5 @@
-
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Search, BookOpen } from "lucide-react";
@@ -7,9 +7,13 @@ import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { DashboardSidebar } from "@/components/dashboard/DashboardSidebar";
 import { ProjectCard } from "@/components/research/ProjectCard";
 import { ProjectFilters } from "@/components/research/ProjectFilters";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/hooks/useAuth";
+import type { Tables } from "@/integrations/supabase/types";
+import { useToast } from "@/hooks/use-toast";
 
 export interface ResearchProject {
-  id: number;
+  id: string;
   title: string;
   institution: string;
   location: string;
@@ -23,77 +27,115 @@ export interface ResearchProject {
   funding: "Funded" | "Unfunded" | "Partially Funded";
 }
 
-const researchProjects: ResearchProject[] = [
-  {
-    id: 1,
-    title: "Machine Learning for Climate Modeling",
-    institution: "University of California, Berkeley",
-    location: "California, USA",
-    field: "Computer Science",
-    duration: "12 months",
-    deadline: "June 15, 2025",
-    description: "Research project focused on applying machine learning techniques to improve climate change prediction models.",
-    requirements: ["Python proficiency", "ML/AI experience", "Statistics background"],
-    logo: "https://images.unsplash.com/photo-1523050854058-8df90110c9f1?ixlib=rb-4.0.3&auto=format&fit=crop&w=100&q=80",
-    professor: "Dr. Sarah Chen",
-    funding: "Funded"
-  },
-  {
-    id: 2,
-    title: "Quantum Computing Algorithms",
-    institution: "MIT",
-    location: "Massachusetts, USA",
-    field: "Physics",
-    duration: "9 months",
-    deadline: "May 30, 2025",
-    description: "Development of novel quantum algorithms for optimization problems.",
-    requirements: ["Quantum mechanics knowledge", "Algorithm design", "Linear algebra"],
-    logo: "https://images.unsplash.com/photo-1492538368677-f6e0afe31dcc?ixlib=rb-4.0.3&auto=format&fit=crop&w=100&q=80",
-    professor: "Dr. Michael Wei",
-    funding: "Partially Funded"
-  },
-  {
-    id: 3,
-    title: "Sustainable Materials Engineering",
-    institution: "ETH Zurich",
-    location: "Zurich, Switzerland",
-    field: "Engineering",
-    duration: "16 months",
-    deadline: "July 10, 2025",
-    description: "Research on developing sustainable and biodegradable materials for construction.",
-    requirements: ["Materials science knowledge", "Laboratory experience", "Data analysis"],
-    logo: "https://images.unsplash.com/photo-1541339907198-e08756dedf3f?ixlib=rb-4.0.3&auto=format&fit=crop&w=100&q=80",
-    professor: "Dr. Anna Schmidt",
-    funding: "Funded"
-  },
-  {
-    id: 4,
-    title: "Neuroscience of Learning",
-    institution: "Oxford University",
-    location: "Oxford, UK",
-    field: "Biology",
-    duration: "24 months",
-    deadline: "August 5, 2025",
-    description: "Study of neural mechanisms behind learning and memory formation using advanced imaging techniques.",
-    requirements: ["Neuroscience background", "fMRI experience", "Statistical analysis"],
-    logo: "https://images.unsplash.com/photo-1501854140801-50d01698950b?ixlib=rb-4.0.3&auto=format&fit=crop&w=100&q=80",
-    professor: "Dr. James Wilson",
-    funding: "Unfunded"
-  }
-];
+function mapRow(row: Tables<"listings">): ResearchProject {
+  const f = row.funding ?? "Unfunded";
+  const funding =
+    f === "Funded" || f === "Unfunded" || f === "Partially Funded"
+      ? f
+      : "Unfunded";
+  return {
+    id: row.id,
+    title: row.title,
+    institution: row.institution ?? "",
+    location: row.location ?? "",
+    field: row.field ?? "",
+    duration: row.duration ?? "",
+    deadline: row.deadline ?? "",
+    description: row.description ?? "",
+    requirements: row.requirements ?? [],
+    logo: row.logo_url ?? "",
+    professor: row.professor ?? "",
+    funding,
+  };
+}
 
 const ResearchProjects = () => {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedField, setSelectedField] = useState<string>("");
   const [selectedFunding, setSelectedFunding] = useState<string>("");
 
-  const filteredProjects = researchProjects.filter(project => {
-    const matchesSearch = project.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         project.institution.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         project.professor.toLowerCase().includes(searchQuery.toLowerCase());
+  const { data: rows, isLoading, error, refetch } = useQuery({
+    queryKey: ["listings", "research_project"],
+    queryFn: async () => {
+      const { data, error: qErr } = await supabase
+        .from("listings")
+        .select("*")
+        .eq("kind", "research_project")
+        .eq("is_published", true)
+        .order("created_at", { ascending: false });
+      if (qErr) throw qErr;
+      return data ?? [];
+    },
+  });
+
+  const { data: savedIdSet } = useQuery({
+    queryKey: ["saved_listing_ids", user?.id],
+    enabled: !!user?.id,
+    queryFn: async () => {
+      const { data, error: sErr } = await supabase
+        .from("saved_listings")
+        .select("listing_id")
+        .eq("user_id", user!.id);
+      if (sErr) throw sErr;
+      return new Set((data ?? []).map((r) => r.listing_id));
+    },
+  });
+
+  const toggleSave = useMutation({
+    mutationFn: async ({ listingId, save }: { listingId: string; save: boolean }) => {
+      if (!user?.id) return;
+      if (save) {
+        const { error: insErr } = await supabase.from("saved_listings").insert({
+          user_id: user.id,
+          listing_id: listingId,
+        });
+        if (insErr) throw insErr;
+      } else {
+        const { error: delErr } = await supabase
+          .from("saved_listings")
+          .delete()
+          .eq("user_id", user.id)
+          .eq("listing_id", listingId);
+        if (delErr) throw delErr;
+      }
+    },
+    onMutate: async ({ listingId, save }) => {
+      await queryClient.cancelQueries({ queryKey: ["saved_listing_ids", user?.id] });
+      const previous = queryClient.getQueryData<Set<string>>(["saved_listing_ids", user?.id]);
+      const next = new Set(previous ?? []);
+      if (save) next.add(listingId);
+      else next.delete(listingId);
+      queryClient.setQueryData(["saved_listing_ids", user?.id], next);
+      return { previous };
+    },
+    onError: (_error, _vars, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(["saved_listing_ids", user?.id], ctx.previous);
+      toast({
+        title: "Could not update saved project",
+        description: "Please try again.",
+        variant: "destructive",
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["saved_listing_ids", user?.id] });
+      queryClient.invalidateQueries({ queryKey: ["saved_listings", user?.id] });
+    },
+  });
+
+  const researchProjects = useMemo(() => (rows ?? []).map(mapRow), [rows]);
+
+  const filteredProjects = researchProjects.filter((project) => {
+    const matchesSearch =
+      project.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      project.institution.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      project.professor.toLowerCase().includes(searchQuery.toLowerCase());
     const matchesField = !selectedField || selectedField === "all" || project.field === selectedField;
-    const matchesFunding = !selectedFunding || selectedFunding === "all" || project.funding === selectedFunding;
-    
+    const matchesFunding =
+      !selectedFunding || selectedFunding === "all" || project.funding === selectedFunding;
+
     return matchesSearch && matchesField && matchesFunding;
   });
 
@@ -115,12 +157,18 @@ const ResearchProjects = () => {
               <Button>Submit a Project</Button>
             </div>
 
+            {error && (
+              <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 flex items-center justify-between gap-3">
+                <span>Could not load projects. Check database/migrations, then retry.</span>
+                <Button variant="outline" size="sm" onClick={() => void refetch()} type="button">
+                  Retry
+                </Button>
+              </div>
+            )}
+
             <div className="grid gap-6 md:grid-cols-[300px,1fr]">
-              <ProjectFilters 
-                onFieldChange={setSelectedField}
-                onFundingChange={setSelectedFunding}
-              />
-              
+              <ProjectFilters onFieldChange={setSelectedField} onFundingChange={setSelectedFunding} />
+
               <div className="space-y-6">
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" />
@@ -132,15 +180,28 @@ const ResearchProjects = () => {
                   />
                 </div>
 
-                {filteredProjects.length === 0 ? (
+                {isLoading && <p className="text-slate-600">Loading projects…</p>}
+
+                {!isLoading && filteredProjects.length === 0 ? (
                   <div className="text-center py-10">
                     <h3 className="text-lg font-medium">No projects found</h3>
                     <p className="text-slate-500 mt-2">Try adjusting your search or filters</p>
                   </div>
                 ) : (
                   <div className="grid gap-4">
-                    {filteredProjects.map(project => (
-                      <ProjectCard key={project.id} project={project} />
+                    {filteredProjects.map((project) => (
+                      <ProjectCard
+                        key={project.id}
+                        project={project}
+                        isSaved={savedIdSet?.has(project.id) ?? false}
+                        canSave={!!user}
+                        isSaving={toggleSave.isPending}
+                        onToggleSave={() => {
+                          if (!user) return;
+                          const next = !savedIdSet?.has(project.id);
+                          toggleSave.mutate({ listingId: project.id, save: next });
+                        }}
+                      />
                     ))}
                   </div>
                 )}

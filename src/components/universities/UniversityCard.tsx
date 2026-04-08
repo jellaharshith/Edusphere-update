@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Link } from "react-router-dom";
 
 interface University {
-  id: number;
+  id: string;
   name: string;
   country: string;
   type: string;
@@ -37,7 +37,7 @@ export function UniversityCard({ university }: UniversityCardProps) {
         </div>
         <div className="mt-auto pt-4">
           <Button className="w-full bg-edu-primary hover:bg-edu-primary/90" asChild>
-            <Link to={`/universities/${university.id}`}>View Profile</Link>
+            <Link to="/universities">View Profile</Link>
           </Button>
         </div>
       </CardContent>

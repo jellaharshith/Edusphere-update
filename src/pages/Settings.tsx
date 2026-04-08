@@ -1,7 +1,7 @@
-
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/useAuth";
-import { useTheme } from "@/contexts/ThemeContext";
+
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { DashboardSidebar } from "@/components/dashboard/DashboardSidebar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,13 +13,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
-import { Bell, Shield, User, Palette, Download, Trash2 } from "lucide-react";
+import { Bell, Shield, User, Palette, Download, Trash2, RotateCcw, Loader2, RefreshCw, Database, CheckCircle2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { supabase } from "@/integrations/supabase/client";
+import { ensureDefaultUserSettings } from "@/lib/seedDemoData";
+import { syncGitHubInternships, type SyncResult } from "@/lib/internshipSync";
 
 const Settings = () => {
-  const { signOut } = useAuth();
-  const { theme, setTheme } = useTheme();
+  const { signOut, user } = useAuth();
+  const [isResetting, setIsResetting] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState("");
+  const [syncResult, setSyncResult] = useState<SyncResult | null>(null);
+
   const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const userId = user?.id;
 
   const [notifications, setNotifications] = useState({
     emailNotifications: true,
@@ -43,11 +52,118 @@ const Settings = () => {
     timezone: "PST"
   });
 
-  const handleSaveSettings = (section: string) => {
-    toast({
-      title: "Settings saved",
-      description: `Your ${section} settings have been updated successfully.`
+  useEffect(() => {
+    if (!userId) return;
+    void ensureDefaultUserSettings(userId).then(() => {
+      queryClient.invalidateQueries({ queryKey: ["user_settings", userId] });
     });
+  }, [userId, queryClient]);
+
+  const { data: loadedSettings } = useQuery({
+    queryKey: ["user_settings", userId],
+    enabled: !!userId,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("user_settings").select("*").eq("user_id", userId!).maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+  });
+
+  useEffect(() => {
+    if (!loadedSettings) return;
+    const n = loadedSettings.notifications;
+    const p = loadedSettings.privacy;
+    const a = loadedSettings.appearance;
+    if (n && typeof n === "object") setNotifications((prev) => ({ ...prev, ...(n as object) }) as typeof prev);
+    if (p && typeof p === "object") setPrivacy((prev) => ({ ...prev, ...(p as object) }) as typeof prev);
+    if (a && typeof a === "object") setAppearance((prev) => ({ ...prev, ...(a as object) }) as typeof prev);
+  }, [loadedSettings]);
+
+  const saveSettingsMutation = useMutation({
+    mutationFn: async (payload: {
+      notifications?: typeof notifications;
+      privacy?: typeof privacy;
+      appearance?: typeof appearance;
+    }) => {
+      if (!userId) return;
+      const { error } = await supabase.from("user_settings").upsert(
+        {
+          user_id: userId,
+          notifications: payload.notifications ?? notifications,
+          privacy: payload.privacy ?? privacy,
+          appearance: payload.appearance ?? appearance,
+        },
+        { onConflict: "user_id" }
+      );
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["user_settings", userId] });
+    },
+  });
+
+  const handleSaveSettings = (section: string) => {
+    const map: Record<string, "notifications" | "privacy" | "appearance"> = {
+      notification: "notifications",
+      privacy: "privacy",
+      appearance: "appearance",
+    };
+    const key = map[section];
+    if (!key) {
+      toast({ title: "Settings saved", description: "Your settings have been updated." });
+      return;
+    }
+    const payload =
+      key === "notifications"
+        ? { notifications }
+        : key === "privacy"
+          ? { privacy }
+          : { appearance };
+    saveSettingsMutation.mutate(payload, {
+      onSuccess: () => {
+        toast({
+          title: "Settings saved",
+          description: `Your ${section} settings have been updated successfully.`,
+        });
+      },
+      onError: () => {
+        toast({
+          title: "Save failed",
+          description: "Could not save settings. Apply database migrations or check your connection.",
+          variant: "destructive",
+        });
+      },
+    });
+  };
+
+  const handleResetData = async () => {
+    if (!userId) return;
+    setIsResetting(true);
+    try {
+      await supabase.from("messages").delete().in(
+        "conversation_id",
+        (await supabase.from("conversations").select("id").eq("user_id", userId)).data?.map((c) => c.id) ?? []
+      );
+      await supabase.from("conversations").delete().eq("user_id", userId);
+      await supabase.from("applications").delete().eq("user_id", userId);
+      await supabase.from("saved_listings").delete().eq("user_id", userId);
+      await supabase.from("profile_education").delete().eq("user_id", userId);
+      await supabase.from("profile_experience").delete().eq("user_id", userId);
+      await supabase.from("profile_skills").delete().eq("user_id", userId);
+      queryClient.invalidateQueries();
+      toast({
+        title: "Account data reset",
+        description: "All applications, saved items, messages, and profile details have been cleared.",
+      });
+    } catch {
+      toast({
+        title: "Reset failed",
+        description: "Could not clear all data. Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsResetting(false);
+    }
   };
 
   const handleExportData = () => {
@@ -80,20 +196,45 @@ const Settings = () => {
     });
   };
 
+  const handleSyncInternships = async () => {
+    setIsSyncing(true);
+    setSyncProgress("Starting sync…");
+    setSyncResult(null);
+    try {
+      const result = await syncGitHubInternships((msg) => setSyncProgress(msg));
+      setSyncResult(result);
+      queryClient.invalidateQueries({ queryKey: ["internships"] });
+      queryClient.invalidateQueries({ queryKey: ["opportunities"] });
+      queryClient.invalidateQueries({ queryKey: ["listings"] });
+      toast({
+        title: "Sync complete",
+        description: `Fetched ${result.fetched} listings, synced ${result.inserted} to database.`,
+      });
+    } catch (err) {
+      toast({
+        title: "Sync failed",
+        description: err instanceof Error ? err.message : "Unknown error",
+        variant: "destructive",
+      });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div className="min-h-screen bg-gray-50">
       <DashboardHeader />
       <div className="flex">
         <DashboardSidebar />
         <main className="flex-1 p-6">
           <div className="max-w-4xl mx-auto">
             <div className="mb-6">
-              <h1 className="text-3xl font-bold mb-2 text-gray-900 dark:text-white">Settings</h1>
-              <p className="text-gray-600 dark:text-gray-400">Manage your account settings and preferences</p>
+              <h1 className="text-3xl font-bold mb-2 text-gray-900">Settings</h1>
+              <p className="text-gray-600">Manage your account settings and preferences</p>
             </div>
 
             <Tabs defaultValue="notifications" className="space-y-6">
-              <TabsList className="grid w-full grid-cols-4">
+              <TabsList className="grid w-full grid-cols-5">
                 <TabsTrigger value="notifications" className="flex items-center gap-2">
                   <Bell className="h-4 w-4" />
                   Notifications
@@ -105,6 +246,10 @@ const Settings = () => {
                 <TabsTrigger value="appearance" className="flex items-center gap-2">
                   <Palette className="h-4 w-4" />
                   Appearance
+                </TabsTrigger>
+                <TabsTrigger value="data-sources" className="flex items-center gap-2">
+                  <Database className="h-4 w-4" />
+                  Data Sources
                 </TabsTrigger>
                 <TabsTrigger value="account" className="flex items-center gap-2">
                   <User className="h-4 w-4" />
@@ -126,7 +271,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="email-notifications">Email Notifications</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Receive notifications via email</p>
+                          <p className="text-sm text-gray-500">Receive notifications via email</p>
                         </div>
                         <Switch
                           id="email-notifications"
@@ -140,7 +285,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="push-notifications">Push Notifications</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Receive browser push notifications</p>
+                          <p className="text-sm text-gray-500">Receive browser push notifications</p>
                         </div>
                         <Switch
                           id="push-notifications"
@@ -156,7 +301,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="application-updates">Application Updates</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Get notified about application status changes</p>
+                          <p className="text-sm text-gray-500">Get notified about application status changes</p>
                         </div>
                         <Switch
                           id="application-updates"
@@ -170,7 +315,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="new-opportunities">New Opportunities</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Be notified when new opportunities match your profile</p>
+                          <p className="text-sm text-gray-500">Be notified when new opportunities match your profile</p>
                         </div>
                         <Switch
                           id="new-opportunities"
@@ -184,7 +329,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="weekly-digest">Weekly Digest</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Receive a summary of new opportunities weekly</p>
+                          <p className="text-sm text-gray-500">Receive a summary of new opportunities weekly</p>
                         </div>
                         <Switch
                           id="weekly-digest"
@@ -198,7 +343,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="marketing-emails">Marketing Emails</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Receive marketing and promotional emails</p>
+                          <p className="text-sm text-gray-500">Receive marketing and promotional emails</p>
                         </div>
                         <Switch
                           id="marketing-emails"
@@ -243,7 +388,7 @@ const Settings = () => {
                             <SelectItem value="private">Private</SelectItem>
                           </SelectContent>
                         </Select>
-                        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Choose who can view your profile</p>
+                        <p className="text-sm text-gray-500 mt-1">Choose who can view your profile</p>
                       </div>
 
                       <Separator />
@@ -251,7 +396,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="show-email">Show Email Address</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Allow others to see your email address</p>
+                          <p className="text-sm text-gray-500">Allow others to see your email address</p>
                         </div>
                         <Switch
                           id="show-email"
@@ -265,7 +410,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="allow-messages">Allow Messages</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Let professors and researchers contact you</p>
+                          <p className="text-sm text-gray-500">Let professors and researchers contact you</p>
                         </div>
                         <Switch
                           id="allow-messages"
@@ -279,7 +424,7 @@ const Settings = () => {
                       <div className="flex items-center justify-between">
                         <div>
                           <Label htmlFor="allow-applications">Allow Application Invitations</Label>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">Receive invitations to apply for opportunities</p>
+                          <p className="text-sm text-gray-500">Receive invitations to apply for opportunities</p>
                         </div>
                         <Switch
                           id="allow-applications"
@@ -309,24 +454,6 @@ const Settings = () => {
                   </CardHeader>
                   <CardContent className="space-y-6">
                     <div className="space-y-4">
-                      <div>
-                        <Label htmlFor="theme">Theme</Label>
-                        <Select
-                          value={theme}
-                          onValueChange={(value: 'light' | 'dark' | 'system') => setTheme(value)}
-                        >
-                          <SelectTrigger className="mt-2">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="light">Light</SelectItem>
-                            <SelectItem value="dark">Dark</SelectItem>
-                            <SelectItem value="system">System</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Choose your preferred theme</p>
-                      </div>
-
                       <div>
                         <Label htmlFor="language">Language</Label>
                         <Select
@@ -371,6 +498,85 @@ const Settings = () => {
                 </Card>
               </TabsContent>
 
+              {/* Data Sources */}
+              <TabsContent value="data-sources">
+                <Card>
+                  <CardHeader>
+                    <CardTitle>External Internship Data</CardTitle>
+                    <CardDescription>
+                      Import real internship listings from community-maintained GitHub repositories
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-6">
+                    <div className="border rounded-lg p-4 space-y-4">
+                      <div className="flex items-start justify-between">
+                        <div className="space-y-1">
+                          <h4 className="font-semibold text-sm">Summer 2026 Tech Internships</h4>
+                          <p className="text-xs text-gray-500">
+                            Source:{" "}
+                            <a
+                              href="https://github.com/vanshb03/Summer2026-Internships"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-600 hover:underline"
+                            >
+                              vanshb03/Summer2026-Internships
+                            </a>
+                          </p>
+                          <p className="text-xs text-gray-500">
+                            Fetches open internship listings from the community README and imports them
+                            into your Internships page. Closed positions are automatically skipped.
+                          </p>
+                        </div>
+                        <Button
+                          onClick={handleSyncInternships}
+                          disabled={isSyncing}
+                          className="bg-blue-600 hover:bg-blue-700 shrink-0"
+                        >
+                          {isSyncing ? (
+                            <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Syncing…</>
+                          ) : (
+                            <><RefreshCw className="h-4 w-4 mr-2" /> Sync Now</>
+                          )}
+                        </Button>
+                      </div>
+
+                      {isSyncing && syncProgress && (
+                        <div className="bg-blue-50 text-blue-800 text-sm px-4 py-2 rounded-md">
+                          {syncProgress}
+                        </div>
+                      )}
+
+                      {syncResult && !isSyncing && (
+                        <div className="bg-green-50 border border-green-200 rounded-md p-4 space-y-2">
+                          <div className="flex items-center gap-2 text-green-700 font-medium text-sm">
+                            <CheckCircle2 className="h-4 w-4" /> Sync Complete
+                          </div>
+                          <div className="grid grid-cols-3 gap-4 text-sm text-gray-700">
+                            <div>
+                              <span className="font-semibold">{syncResult.fetched}</span> parsed
+                            </div>
+                            <div>
+                              <span className="font-semibold">{syncResult.inserted}</span> synced
+                            </div>
+                            <div>
+                              <span className="font-semibold">{syncResult.errors.length}</span> errors
+                            </div>
+                          </div>
+                          {syncResult.errors.length > 0 && (
+                            <ul className="text-xs text-red-600 mt-2 space-y-1">
+                              {syncResult.errors.map((e, i) => (
+                                <li key={i}>{e}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              </TabsContent>
+
               {/* Account */}
               <TabsContent value="account">
                 <div className="space-y-6">
@@ -410,6 +616,43 @@ const Settings = () => {
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <Label>Reset Account Data</Label>
+                          <p className="text-sm text-gray-500">Clear all applications, saved items, messages, and profile details</p>
+                        </div>
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button variant="outline" disabled={isResetting}>
+                              {isResetting ? (
+                                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-4 w-4 mr-2" />
+                              )}
+                              Reset Data
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>Reset all account data?</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                This will permanently delete all your applications, saved opportunities,
+                                conversations, messages, education, experience, and skills. Your account
+                                and login will remain intact.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel>Cancel</AlertDialogCancel>
+                              <AlertDialogAction onClick={handleResetData} className="bg-amber-600 hover:bg-amber-700">
+                                Reset All Data
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      </div>
+
+                      <Separator />
+
                       <div className="flex items-center justify-between">
                         <div>
                           <Label>Export Data</Label>

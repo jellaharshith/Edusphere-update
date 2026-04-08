@@ -1,6 +1,6 @@
 
 import { Button } from "@/components/ui/button";
-import { Bell, MessageSquare, Search } from "lucide-react";
+import { Bell, MessageSquare, Search, Bot } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
@@ -10,8 +10,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useAIChatPanel } from "@/components/ai/AIChatPanelContext";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export function DashboardHeader() {
+  const { togglePanel } = useAIChatPanel();
+
   return (
     <header className="bg-white border-b sticky top-0 z-30">
       <div className="container mx-auto px-4 h-16 flex items-center justify-between">
@@ -30,6 +34,20 @@ export function DashboardHeader() {
         </div>
 
         <div className="flex items-center space-x-4">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={togglePanel}
+                className="relative"
+              >
+                <Bot className="h-5 w-5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>AI Assistant</TooltipContent>
+          </Tooltip>
+
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" className="relative">
